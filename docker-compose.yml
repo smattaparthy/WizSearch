@@ -1,0 +1,113 @@
+version: "3.8"
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:15
+    container_name: wizsearch-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-wiz}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wiz}
+      POSTGRES_DB: ${POSTGRES_DB:-wizsearch}
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wiz} -d ${POSTGRES_DB:-wizsearch}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - wizsearch-net
+
+  # Qdrant Vector Database
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: wizsearch-qdrant
+    ports:
+      - "6333:6333"
+    volumes:
+      - ./data/qdrant:/qdrant/storage
+    networks:
+      - wizsearch-net
+
+  # Embeddings Service
+  embeddings:
+    build: ./embeddings
+    container_name: wizsearch-embeddings
+    ports:
+      - "8001:8001"
+    networks:
+      - wizsearch-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # FastAPI Backend
+  api:
+    build: ./backend
+    container_name: wizsearch-api
+    env_file: .env
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      embeddings:
+        condition: service_healthy
+    volumes:
+      - ./data/uploads:/data/uploads
+      - ./data/exports:/data/exports
+    networks:
+      - wizsearch-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  # Background Worker
+  worker:
+    build: ./backend
+    container_name: wizsearch-worker
+    command: ["python", "-m", "worker.worker"]
+    env_file: .env
+    depends_on:
+      api:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      embeddings:
+        condition: service_healthy
+    volumes:
+      - ./data/uploads:/data/uploads
+    networks:
+      - wizsearch-net
+
+  # React Frontend
+  frontend:
+    build: ./frontend
+    container_name: wizsearch-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    depends_on:
+      - api
+    networks:
+      - wizsearch-net
+
+networks:
+  wizsearch-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  qdrant-data:
